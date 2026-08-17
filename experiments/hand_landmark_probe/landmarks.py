@@ -1,0 +1,27 @@
+"""MediaPipe hand landmark indices and naming helpers."""
+
+WRIST = 0
+
+THUMB_TIP = 4
+THUMB_IP = 3
+
+INDEX_FINGER_TIP = 8
+INDEX_PIP = 6
+
+MIDDLE_FINGER_TIP = 12
+MIDDLE_PIP = 10
+
+RING_FINGER_TIP = 16
+RING_PIP = 14
+
+PINKY_TIP = 20
+PINKY_PIP = 18
+
+FINGER_NAMES = ("index", "middle", "ring", "pinky")
+
+FINGER_TIP_PIP = (
+    (INDEX_FINGER_TIP, INDEX_PIP),
+    (MIDDLE_FINGER_TIP, MIDDLE_PIP),
+    (RING_FINGER_TIP, RING_PIP),
+    (PINKY_TIP, PINKY_PIP),
+)

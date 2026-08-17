@@ -1,0 +1,4 @@
+# Minimum dependencies for the hand-landmark CV experiment prototype.
+opencv-python>=4.8.0
+mediapipe>=0.10.0
+numpy>=1.24.0

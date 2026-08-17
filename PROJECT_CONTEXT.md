@@ -1,0 +1,40 @@
+PROJECT
+AI-Powered Touchless Desktop Control System Using Computer Vision
+
+PURPOSE
+...
+
+CORE FEATURES
+1. Cursor
+2. Click
+3. Scroll
+4. Volume
+5. Pause
+
+TECH STACK
+Python
+OpenCV
+MediaPipe
+NumPy
+PyAutoGUI
+
+CURRENT STATUS
+...
+
+CURRENT ARCHITECTURE
+...
+
+CURRENT GESTURE DEFINITIONS
+...
+
+CURRENT KNOWN BUGS
+...
+
+CURRENT TODO
+...
+
+IMPORTANT DESIGN DECISIONS
+...
+
+DO NOT CHANGE WITHOUT DISCUSSION
+...

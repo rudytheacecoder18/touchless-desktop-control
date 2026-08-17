@@ -1,0 +1,50 @@
+# Python environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Build/package output
+build/
+dist/
+*.egg-info/
+
+# IDE/editor metadata
+.vscode/
+.idea/
+
+# Node/frontend dependencies if ever introduced
+node_modules/
+
+# Large/generated experiment artifacts
+data/raw/
+data/processed/
+results/
+recordings/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Git
+.git/
+
+# Large model/checkpoint files
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.h5
+
+# Video/image experiment dumps
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.zip
