@@ -44,3 +44,16 @@ recordings/
 *.avi
 *.mov
 *.mkv
+
+# MediaPipe model files
+models/*.task
+
+# Generated measurement recordings
+data/measurements/*.csv
+
+# Local integration backups
+*.before_click_integration
+# Generated latency diagnostic artifacts
+experiments/latency_diagnostic/latency_logs/
+experiments/latency_diagnostic/*.png
+reference_timer_log.csv

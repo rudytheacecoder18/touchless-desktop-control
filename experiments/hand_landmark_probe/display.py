@@ -1,107 +1,106 @@
-"""Draw landmark overlays and measurement text for the CV experiment."""
+"""Draw landmark overlays and measurement panels for hand tracking experiments."""
 
 from __future__ import annotations
 
+from typing import Any
 import cv2
 import mediapipe as mp
 import numpy as np
 
-from measurements import FrameMeasurements
 
+def draw_landmarks(frame: np.ndarray, landmarks: Any) -> None:
+    """Render MediaPipe hand landmarks and connection lines on the frame."""
+    mp_drawing = mp.tasks.vision.drawing_utils
+    mp_drawing_styles = mp.tasks.vision.drawing_styles
+    hand_connections = mp.tasks.vision.HandLandmarksConnections.HAND_CONNECTIONS
 
-def draw_landmarks(frame: np.ndarray, landmarks) -> None:
-    mp_drawing = mp.solutions.drawing_utils
-    mp_styles = mp.solutions.drawing_styles
     mp_drawing.draw_landmarks(
         frame,
         landmarks,
-        mp.solutions.hands.HAND_CONNECTIONS,
-        mp_styles.get_default_hand_landmarks_style(),
-        mp_styles.get_default_hand_connections_style(),
+        hand_connections,
+        mp_drawing_styles.get_default_hand_landmarks_style(),
+        mp_drawing_styles.get_default_hand_connections_style(),
     )
-
-
-def _format_float(value: float | None, digits: int = 4) -> str:
-    if value is None:
-        return "n/a"
-    return f"{value:.{digits}f}"
 
 
 def draw_measurement_panel(
     frame: np.ndarray,
     fps: float,
-    measurements: FrameMeasurements | None,
+    measurements: Any | None,
     hand_detected: bool,
     multiple_hands_detected: bool,
+    recording_status: Any | None = None,
 ) -> None:
-    lines: list[str] = [
+    """Render cursor-test measurement information overlay on the frame."""
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (10, 10), (430, 190), (20, 20, 20), -1)
+    cv2.addWeighted(overlay, 0.75, frame, 0.25, 0, frame)
+
+    lines = [
         f"FPS: {fps:.1f}",
-        "Press Q or ESC to quit",
-        "",
+        f"Hand: {'DETECTED' if hand_detected else 'NO HAND'}",
+        f"Multiple hands: {'YES' if multiple_hands_detected else 'NO'}",
     ]
 
-    if not hand_detected:
-        lines.append("Hand: NOT DETECTED")
-        lines.append("Show one hand to the webcam.")
+    if measurements is not None and getattr(measurements, "index_tip", None) is not None:
+        idx = measurements.index_tip
+        lines.append(f"Index Norm: ({idx.norm_x:.3f}, {idx.norm_y:.3f})")
+        lines.append(f"Index Pixel: ({idx.pixel_x}, {idx.pixel_y})")
     else:
-        if multiple_hands_detected:
-            lines.append("Hand: DETECTED (largest hand selected)")
-        else:
-            lines.append("Hand: DETECTED")
+        lines.append("Index Norm: n/a")
+        lines.append("Index Pixel: n/a")
 
-        if measurements and measurements.index_tip and measurements.thumb_tip:
-            idx = measurements.index_tip
-            th = measurements.thumb_tip
-            lines.extend(
-                [
-                    "",
-                    "Index fingertip (landmark 8):",
-                    f"  norm X,Y,Z: {_format_float(idx.norm_x)}, {_format_float(idx.norm_y)}, {_format_float(idx.norm_z)}",
-                    f"  pixel X,Y:  {idx.pixel_x}, {idx.pixel_y}",
-                    "  Z note: MediaPipe relative depth (not cm)",
-                    "",
-                    "Thumb fingertip (landmark 4):",
-                    f"  norm X,Y,Z: {_format_float(th.norm_x)}, {_format_float(th.norm_y)}, {_format_float(th.norm_z)}",
-                    f"  pixel X,Y:  {th.pixel_x}, {th.pixel_y}",
-                    "  Z note: MediaPipe relative depth (not cm)",
-                    "",
-                    "Thumb-index distance:",
-                    f"  normalized 3D: {_format_float(measurements.thumb_index_distance_norm)}",
-                    f"  pixel 2D:      {_format_float(measurements.thumb_index_distance_px, 1)} px",
-                    "",
-                    "Index movement (frame-to-frame, raw):",
-                ]
-            )
-
-            if measurements.index_delta_norm:
-                dx, dy, dz = measurements.index_delta_norm
-                dpx, dpy = measurements.index_delta_px or (0.0, 0.0)
-                lines.extend(
-                    [
-                        f"  delta norm X,Y,Z: {_format_float(dx)}, {_format_float(dy)}, {_format_float(dz)}",
-                        f"  delta pixel X,Y:  {_format_float(dpx, 1)}, {_format_float(dpy, 1)}",
-                    ]
-                )
-            else:
-                lines.append("  delta: waiting for next frame")
-
-            lines.append("")
-            lines.append("Finger extended (provisional rule):")
-            for finger in ("index", "middle", "ring", "pinky", "thumb"):
-                state = measurements.finger_extended.get(finger)
-                label = "yes" if state else "no"
-                lines.append(f"  {finger}: {label}")
-
-    y = 24
-    for line in lines:
+    y = 35
+    for text in lines:
         cv2.putText(
             frame,
-            line,
-            (12, y),
+            text,
+            (20, y),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.48,
-            (240, 240, 240),
+            0.5,
+            (255, 255, 255),
             1,
             cv2.LINE_AA,
         )
-        y += 18
+        y += 28
+
+
+def draw_signal_probe_panel(
+    frame: np.ndarray,
+    fps: float,
+    hand_detected: bool,
+    raw_ratio: float | None,
+    smoothed_ratio: float | None,
+    hand_size_px: float | None,
+    candidate_gesture: str,
+    confirmed_gesture: str,
+    recording_status: Any | None = None,
+) -> None:
+    """Render signal probe status panel for run_probe.py compatibility."""
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (10, 10), (350, 150), (30, 30, 30), -1)
+    cv2.addWeighted(overlay, 0.7, frame, 0.3, 0, frame)
+
+    lines = [
+        f"Signal Probe FPS: {fps:.1f}",
+        f"Hand Status: {'TRACKING' if hand_detected else 'SEARCHING'}",
+        f"Raw Ratio: {raw_ratio:.3f}" if raw_ratio is not None else "Raw Ratio: n/a",
+        f"Smoothed Ratio: {smoothed_ratio:.3f}" if smoothed_ratio is not None else "Smoothed Ratio: n/a",
+        f"Hand Size (px): {hand_size_px:.1f}" if hand_size_px is not None else "Hand Size (px): n/a",
+        f"Candidate: {candidate_gesture}",
+        f"Confirmed: {confirmed_gesture}",
+    ]
+
+    y = 35
+    for text in lines:
+        cv2.putText(
+            frame,
+            text,
+            (20, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (0, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
+        y += 25

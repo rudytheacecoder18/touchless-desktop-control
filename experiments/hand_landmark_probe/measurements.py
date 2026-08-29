@@ -10,6 +10,7 @@ from landmarks import (
     FINGER_NAMES,
     FINGER_TIP_PIP,
     INDEX_FINGER_TIP,
+    INDEX_MCP,
     MIDDLE_FINGER_TIP,
     PINKY_TIP,
     RING_FINGER_TIP,
@@ -34,6 +35,8 @@ class FrameMeasurements:
     thumb_tip: LandmarkPoint | None = None
     thumb_index_distance_norm: float | None = None
     thumb_index_distance_px: float | None = None
+    hand_size_px: float | None = None
+    hand_relative_pinch_ratio: float | None = None
     index_delta_norm: tuple[float, float, float] | None = None
     index_delta_px: tuple[float, float] | None = None
     finger_extended: dict[str, bool] = field(default_factory=dict)
@@ -93,12 +96,23 @@ def compute_measurements(
 ) -> FrameMeasurements:
     index_tip = _to_point(landmarks[INDEX_FINGER_TIP], frame_width, frame_height)
     thumb_tip = _to_point(landmarks[THUMB_TIP], frame_width, frame_height)
+    wrist = _to_point(landmarks[WRIST], frame_width, frame_height)
+    index_mcp = _to_point(landmarks[INDEX_MCP], frame_width, frame_height)
+
+    hand_size_px = _distance_2d_px(wrist, index_mcp)
+    thumb_index_px = _distance_2d_px(index_tip, thumb_tip)
+
+    hand_relative_pinch_ratio = (
+        thumb_index_px / hand_size_px if hand_size_px > 0 else None
+    )
 
     measurements = FrameMeasurements(
         index_tip=index_tip,
         thumb_tip=thumb_tip,
         thumb_index_distance_norm=_distance_3d(index_tip, thumb_tip),
-        thumb_index_distance_px=_distance_2d_px(index_tip, thumb_tip),
+        thumb_index_distance_px=thumb_index_px,
+        hand_size_px=hand_size_px,
+        hand_relative_pinch_ratio=hand_relative_pinch_ratio,
     )
 
     if previous_index_tip is not None:

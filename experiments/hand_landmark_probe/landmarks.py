@@ -1,6 +1,7 @@
 """MediaPipe hand landmark indices and naming helpers."""
 
 WRIST = 0
+INDEX_MCP = 5
 
 THUMB_TIP = 4
 THUMB_IP = 3
