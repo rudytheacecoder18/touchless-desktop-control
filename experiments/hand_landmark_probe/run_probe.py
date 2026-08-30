@@ -147,7 +147,7 @@ def run() -> int:
 
     try:
         landmarker = _create_hand_landmarker()
-        capture = cv2.VideoCapture(CAMERA_INDEX)
+        capture = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_DSHOW)
         if not capture.isOpened():
             raise RuntimeError(
                 f"Webcam unavailable: camera index {CAMERA_INDEX}."
