@@ -225,8 +225,6 @@ def run() -> int:
     timestamp_ms = 0
     frame_index = 0
     previous_interaction_state = None
-    tracking_loss_counter = 0
-
     try:
         while True:
             ok, frame = capture.read()
@@ -258,7 +256,6 @@ def run() -> int:
             ry: float | None = None
 
             if primary_landmarks is not None:
-                tracking_loss_counter = 0
                 draw_landmarks(frame, primary_landmarks)
                 measurements = compute_measurements(
                     primary_landmarks,
@@ -288,6 +285,7 @@ def run() -> int:
                 scroll_result = scroll_controller.process(
                     two_finger_active=two_finger_active,
                     ry=ry,
+                    tracking_lost=False,
                 )
 
                 if two_finger_active and previous_interaction_state != "TWO_FINGER_SCROLL":
@@ -306,17 +304,11 @@ def run() -> int:
                     )
 
             else:
-                tracking_loss_counter += 1
-                if tracking_loss_counter > UNKNOWN_GRACE_FRAMES:
-                    previous_index_tip = None
-                    two_finger_active = False
-                    scroll_controller.reset()
-                    previous_interaction_state = "NO HAND"
-                else:
-                    scroll_result = scroll_controller.process(
-                        two_finger_active=False,
-                        ry=None,
-                    )
+                scroll_result = scroll_controller.process(
+                    two_finger_active=False,
+                    ry=None,
+                    tracking_lost=True,
+                )
 
             (
                 raw_ratio,
