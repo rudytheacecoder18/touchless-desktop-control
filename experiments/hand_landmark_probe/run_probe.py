@@ -1,7 +1,7 @@
 """Live webcam signal-processing visualization and measurement recording probe."""
 
 from __future__ import annotations
-
+import math
 import sys
 import time
 from pathlib import Path
@@ -18,12 +18,15 @@ from hand_selection import select_primary_hand
 from measurements import FrameMeasurements, LandmarkPoint, compute_measurements
 from recording import LABELS, MeasurementRecorder
 from src.controls.click_controller import ClickController, ClickConfig
+from src.controls.scroll_controller import ScrollController, ScrollConfig
+from src.controls.cursor_controller import CursorController
 
 WINDOW_NAME = "Signal Processing & Measurement Probe"
 CAMERA_INDEX = 0
 QUIT_KEYS = {ord("q"), ord("Q"), 27}
 RECORD_TOGGLE_KEYS = {ord("r"), ord("R")}
 RESET_KEYS = {ord("c"), ord("C")}
+CURSOR_TOGGLE_KEYS = {ord("m"), ord("M")}
 LABEL_KEYS = {ord(k) for k in LABELS}
 
 MODEL_PATH = PROJECT_ROOT / "models" / "hand_landmarker.task"
@@ -52,6 +55,7 @@ class LiveSignalProcessor:
         self.pending_candidate: str | None = None
         self.candidate_frame_count: int = 0
         self.grace_counter: int = 0
+        self.tracking_loss_counter: int = 0
 
     def process_frame(
         self, hand_detected: bool, measurements: FrameMeasurements | None
@@ -62,9 +66,13 @@ class LiveSignalProcessor:
             or measurements.hand_size_px is None
             or measurements.hand_relative_pinch_ratio is None
         ):
-            self.reset()
-            return None, None, None, "NO HAND", "NO HAND"
+            self.tracking_loss_counter += 1
+            if self.tracking_loss_counter > UNKNOWN_GRACE_FRAMES:
+                self.reset()
+                return None, None, None, "NO HAND", "NO HAND"
+            return None, self.smoothed_ratio, None, "UNKNOWN", self.confirmed_gesture
 
+        self.tracking_loss_counter = 0
         hand_size = measurements.hand_size_px
         raw_ratio = measurements.hand_relative_pinch_ratio
 
@@ -125,6 +133,38 @@ class LiveSignalProcessor:
         )
 
 
+def compute_orientation_ry(primary_landmarks) -> float | None:
+    """Calculate normalized vertical ratio Ry from index and middle finger landmarks.
+
+    Landmarks used:
+    - 5:  Index MCP
+    - 8:  Index Tip
+    - 9:  Middle MCP
+    - 12: Middle Tip
+    """
+    if primary_landmarks is None or len(primary_landmarks) <= 12:
+        return None
+
+    lm5 = primary_landmarks[5]
+    lm8 = primary_landmarks[8]
+    lm9 = primary_landmarks[9]
+    lm12 = primary_landmarks[12]
+
+    mcp_mid_x = (lm5.x + lm9.x) / 2.0
+    mcp_mid_y = (lm5.y + lm9.y) / 2.0
+    tip_mid_x = (lm8.x + lm12.x) / 2.0
+    tip_mid_y = (lm8.y + lm12.y) / 2.0
+
+    vx = tip_mid_x - mcp_mid_x
+    vy = tip_mid_y - mcp_mid_y
+    norm = math.hypot(vx, vy)
+
+    if norm < 1e-6:
+        return 0.0
+
+    return vy / norm
+
+
 def _create_hand_landmarker():
     if not MODEL_PATH.is_file():
         raise RuntimeError(f"Hand Landmarker model not found: {MODEL_PATH}")
@@ -164,9 +204,19 @@ def run() -> int:
     click_controller = ClickController(
         config=ClickConfig(
             enabled=True,
-            dry_run=True,
+            dry_run=False,
         )
     )
+
+    scroll_controller = ScrollController(
+        ScrollConfig(
+            enabled=True,
+            dry_run=False,
+        )
+    )
+
+    # Cursor is deliberately OFF at startup. Press M to enable/disable it.
+    cursor_controller = CursorController(enabled=False)
 
     previous_index_tip: LandmarkPoint | None = None
     frame_count = 0
@@ -174,6 +224,8 @@ def run() -> int:
     fps_timer = time.perf_counter()
     timestamp_ms = 0
     frame_index = 0
+    previous_interaction_state = None
+    tracking_loss_counter = 0
 
     try:
         while True:
@@ -202,7 +254,11 @@ def run() -> int:
                         break
 
             measurements: FrameMeasurements | None = None
+            two_finger_active = False
+            ry: float | None = None
+
             if primary_landmarks is not None:
+                tracking_loss_counter = 0
                 draw_landmarks(frame, primary_landmarks)
                 measurements = compute_measurements(
                     primary_landmarks,
@@ -210,11 +266,58 @@ def run() -> int:
                     frame_height,
                     previous_index_tip=previous_index_tip,
                 )
-                previous_index_tip = measurements.index_tip
-            else:
-                previous_index_tip = None
 
-            # Execute real-time signal processing
+                previous_index_tip = measurements.index_tip
+
+                two_finger_active = (
+                    measurements.finger_extended.get("index", False)
+                    and measurements.finger_extended.get("middle", False)
+                )
+
+                if two_finger_active:
+                    ry = compute_orientation_ry(primary_landmarks)
+
+                # Cursor movement is suppressed during two-finger scrolling so
+                # the cursor and scroll interaction do not fight each other.
+                if not two_finger_active and measurements.index_tip is not None:
+                    cursor_controller.update_cursor(
+                        measurements.index_tip.norm_x,
+                        measurements.index_tip.norm_y,
+                    )
+
+                scroll_result = scroll_controller.process(
+                    two_finger_active=two_finger_active,
+                    ry=ry,
+                )
+
+                if two_finger_active and previous_interaction_state != "TWO_FINGER_SCROLL":
+                    print("[STATE] TWO_FINGER_SCROLL")
+                    previous_interaction_state = "TWO_FINGER_SCROLL"
+
+                if scroll_result.scroll_amount != 0:
+                    direction = "UP" if scroll_result.scroll_amount > 0 else "DOWN"
+                    print(
+                        "[SCROLL] "
+                        f"direction={direction} "
+                        f"amount={abs(scroll_result.scroll_amount)} "
+                        f"ry={scroll_result.delta_y:.4f} "
+                        f"executed={scroll_result.executed} "
+                        f"mode={scroll_result.mode}"
+                    )
+
+            else:
+                tracking_loss_counter += 1
+                if tracking_loss_counter > UNKNOWN_GRACE_FRAMES:
+                    previous_index_tip = None
+                    two_finger_active = False
+                    scroll_controller.reset()
+                    previous_interaction_state = "NO HAND"
+                else:
+                    scroll_result = scroll_controller.process(
+                        two_finger_active=False,
+                        ry=None,
+                    )
+
             (
                 raw_ratio,
                 smoothed_ratio,
@@ -224,6 +327,12 @@ def run() -> int:
             ) = processor.process_frame(
                 primary_landmarks is not None, measurements
             )
+
+            # Report confirmed non-scroll gesture changes once, rather than every frame.
+            if primary_landmarks is None or not two_finger_active:
+                if confirmed != previous_interaction_state:
+                    print(f"[STATE] {confirmed}")
+                    previous_interaction_state = confirmed
 
             click_result = click_controller.process_gesture(confirmed)
 
@@ -245,7 +354,6 @@ def run() -> int:
                 frame_count = 0
                 fps_timer = time.perf_counter()
 
-            # Record raw frame measurements to CSV
             recorder.log_row(
                 frame_index=frame_index,
                 fps=fps,
@@ -256,7 +364,6 @@ def run() -> int:
             )
             frame_index += 1
 
-            # Render combined probe panel
             draw_signal_probe_panel(
                 frame,
                 fps=fps,
@@ -274,6 +381,9 @@ def run() -> int:
             key = cv2.waitKey(1) & 0xFF
             if key in QUIT_KEYS:
                 break
+            elif key in CURSOR_TOGGLE_KEYS:
+                enabled = cursor_controller.toggle_enabled()
+                print(f"[CURSOR] {'enabled' if enabled else 'disabled'}")
             elif key in RECORD_TOGGLE_KEYS:
                 if recorder.is_recording:
                     recorder.stop()
