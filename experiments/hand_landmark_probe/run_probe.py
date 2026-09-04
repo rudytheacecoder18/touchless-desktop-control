@@ -78,30 +78,44 @@ class LiveSignalProcessor:
 
         candidate = "UNKNOWN"
         if hand_size >= MIN_HAND_SIZE_PX:
-            if self.smoothed_ratio is None:
-                self.smoothed_ratio = raw_ratio
-            else:
-                self.smoothed_ratio = (
-                    EMA_ALPHA * raw_ratio + (1.0 - EMA_ALPHA) * self.smoothed_ratio
-                )
+            # FIST is checked before the PINCH/OPEN ratio classification so a
+            # closed fist (which can also produce a low pinch ratio) cannot
+            # be accidentally classified as PINCH. This reuses the existing
+            # finger_extended measurements already computed for the OPEN
+            # safeguard below -- no new landmark math. Thumb is intentionally
+            # excluded for now per the minimal first-slice scope.
+            is_fist = not any(
+                measurements.finger_extended.get(name, True)
+                for name in ("index", "middle", "ring", "pinky")
+            )
 
-            if self.smoothed_ratio <= PINCH_THRESHOLD:
-                candidate = "PINCH"
-            elif self.smoothed_ratio >= OPEN_THRESHOLD:
-                if SAFEGUARD_ENABLED:
-                    if measurements.finger_extended.get("index", True):
-                        candidate = "OPEN"
-                    else:
-                        candidate = "UNKNOWN"
+            if is_fist:
+                candidate = "FIST"
+            else:
+                if self.smoothed_ratio is None:
+                    self.smoothed_ratio = raw_ratio
                 else:
-                    candidate = "OPEN"
+                    self.smoothed_ratio = (
+                        EMA_ALPHA * raw_ratio + (1.0 - EMA_ALPHA) * self.smoothed_ratio
+                    )
+
+                if self.smoothed_ratio <= PINCH_THRESHOLD:
+                    candidate = "PINCH"
+                elif self.smoothed_ratio >= OPEN_THRESHOLD:
+                    if SAFEGUARD_ENABLED:
+                        if measurements.finger_extended.get("index", True):
+                            candidate = "OPEN"
+                        else:
+                            candidate = "UNKNOWN"
+                    else:
+                        candidate = "OPEN"
         else:
             candidate = "UNKNOWN"
 
         self.candidate_gesture = candidate
 
         # Temporal Confirmation & Grace Frames State Machine
-        if candidate in ("OPEN", "PINCH"):
+        if candidate in ("OPEN", "PINCH", "FIST"):
             if candidate == self.pending_candidate:
                 self.candidate_frame_count += 1
             else:
