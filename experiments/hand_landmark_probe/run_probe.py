@@ -20,6 +20,7 @@ from recording import LABELS, MeasurementRecorder
 from src.controls.click_controller import ClickController, ClickConfig
 from src.controls.scroll_controller import ScrollController, ScrollConfig
 from src.controls.cursor_controller import CursorController
+from src.controls.volume_controller import VolumeController, VolumeConfig
 
 WINDOW_NAME = "Signal Processing & Measurement Probe"
 CAMERA_INDEX = 0
@@ -232,6 +233,19 @@ def run() -> int:
     # Cursor is deliberately OFF at startup. Press M to enable/disable it.
     cursor_controller = CursorController(enabled=False)
 
+    volume_controller = VolumeController(
+        config=VolumeConfig(
+            enabled=True,
+            dry_run=False,
+        )
+    )
+
+    # No MasterInteractionState/Pause mechanism exists in the working tree
+    # yet. This flag is the single integration point Pause will set once
+    # that slice lands -- VolumeController itself has no pause logic of
+    # its own (see VolumeController.process's `active` argument).
+    paused = False
+
     previous_index_tip: LandmarkPoint | None = None
     frame_count = 0
     fps = 0.0
@@ -351,6 +365,23 @@ def run() -> int:
                     f"executed={click_result.click_executed} "
                     f"mode={click_result.mode} "
                     f"reason={click_result.suppressed_reason}"
+                )
+
+            # Volume reuses the exact same smoothed thumb-index ratio used
+            # above for PINCH/OPEN classification -- no new measurement.
+            # Active only while confirmed OPEN and not paused, which keeps
+            # it mutually exclusive with PINCH-driven clicking by
+            # construction of the existing thresholds.
+            volume_result = volume_controller.process(
+                ratio=smoothed_ratio,
+                active=(confirmed == "OPEN") and not paused,
+            )
+
+            if volume_result.executed:
+                print(
+                    f"[VOLUME] "
+                    f"target={volume_result.target_percent:.1f}% "
+                    f"mode={volume_result.mode}"
                 )
 
             frame_count += 1
