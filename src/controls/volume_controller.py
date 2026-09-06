@@ -1,36 +1,50 @@
-"""Interaction layer: thumb/index distance -> Windows master volume.
+"""Interaction layer: ring/pinky distance -> Windows master volume.
 
 This module is intentionally isolated from gesture detection, following the
 same pattern as click_controller.py. It does not read landmarks or compute
-any new distance measurement. It consumes exactly one existing signal:
+any new distance measurement itself -- it consumes whatever ratio the
+caller supplies. That caller-supplied signal is currently:
 
-    LiveSignalProcessor.smoothed_ratio  (== measurements.hand_relative_pinch_ratio,
-    EMA-smoothed) -- the SAME normalized thumb-index ratio already used to
-    classify PINCH (<= PINCH_THRESHOLD) and OPEN (>= OPEN_THRESHOLD) in
-    run_probe.py.
+    LiveSignalProcessor.smoothed_ring_pinky_ratio (==
+    measurements.hand_relative_ring_pinky_ratio, EMA-smoothed) -- the
+    normalized ring-fingertip <-> pinky-fingertip distance, NOT the
+    thumb-index distance used for PINCH/click. Thumb+index is reserved for
+    CLICK; reusing it for volume caused volume to fire during unrelated
+    thumb-index interactions (e.g. TWO_FINGER_SCROLL, which happened to
+    also satisfy the old OPEN-based volume gate). This module's own logic
+    is unchanged by that switch -- `process(ratio, active)` already
+    accepted any ratio; only what the caller passes in changed.
 
-No new landmark-distance system is introduced.
+No new landmark-distance system is introduced by this module -- the
+ring-pinky measurement itself lives in measurements.py, mirroring exactly
+how hand_relative_pinch_ratio is computed there.
 
 Gesture / collision design
 ---------------------------
-Volume is only active while the caller reports confirmed_gesture == "OPEN"
-(passed in as `active`). Because PINCH requires ratio <= 0.45 and OPEN
-requires ratio >= 0.65, these two ranges are already mutually exclusive by
-construction of the existing (unmodified) thresholds -- there is a 0.20-wide
-gap between them. As long as the user keeps the volume gesture within the
-OPEN band, PINCH cannot also be confirmed on the same frames, so a real
-mouse click cannot fire while volume is executing.
+Volume is only active while the caller reports the ring+pinky posture
+(ring and pinky extended, index and middle NOT extended) AND the master
+interaction state is not paused (passed in as `active`). This posture is
+structurally exclusive with the cursor posture (index only) and the
+scroll posture (index+middle), so cursor/scroll cannot be simultaneously
+active with volume by construction of those posture checks in
+run_probe.py -- not by a ratio-threshold coincidence as before.
 
 This module never calls, imports, or reads ClickController. There is no
 code path from here to a click.
 
 Mapping
 -------
-ratio_low (default 0.65, matches OPEN_THRESHOLD) -> 0% (low volume)
-ratio_high (default 1.00, empirically-tunable upper bound for full
-    thumb/index spread relative to hand size -- same "measure before
-    freezing" convention already used for hand_relative_pinch_ratio itself)
-Values are linearly interpolated between these and clamped to [0, 100].
+ratio_low / ratio_high: usable ring-pinky ratio range mapped to 0%-100%
+    volume. The class-level defaults below (0.65 / 1.00) are historical --
+    they matched the old thumb-index/OPEN_THRESHOLD relationship and are
+    kept as generic dataclass defaults so existing tests of this
+    controller's mapping/clamping/deadzone behavior remain valid regardless
+    of what physical signal a caller feeds it. run_probe.py's real
+    instantiation overrides these with placeholder ring-pinky-appropriate
+    values (0.0 / 0.5) that still need physical webcam calibration -- same
+    "measure before freezing" convention used throughout this project.
+Values are linearly interpolated between ratio_low/ratio_high and clamped
+to [0, 100].
 
 Safety layering (mirrors click_controller.py)
 ----------------------------------------------
@@ -104,10 +118,14 @@ class PycawVolumeAdapter:
 class VolumeConfig:
     """Configuration for the volume interaction layer.
 
-    ratio_low / ratio_high: usable thumb-index ratio range mapped to
-        0%-100% volume. Defaults intentionally start at OPEN_THRESHOLD
-        (0.65) so the volume gesture range never overlaps the PINCH range
-        (<= 0.45) used for clicking.
+    ratio_low / ratio_high: usable ratio range mapped to 0%-100% volume.
+        These defaults (0.65 / 1.00) are historical, left over from when
+        this controller was fed the thumb-index ratio and tied to
+        OPEN_THRESHOLD -- kept as generic dataclass defaults so this
+        controller's own mapping/clamping/deadzone tests stay valid
+        regardless of what signal a caller feeds it. The real caller
+        (run_probe.py) now overrides these at construction time with
+        values appropriate for the ring-pinky ratio it actually supplies.
     min_change_percent: deadzone. An executed volume command only fires
         when the computed target has moved at least this many percentage
         points from the last executed value. This is what prevents
@@ -128,7 +146,7 @@ class VolumeConfig:
 class VolumeResult:
     """Everything needed to log one frame's volume-layer decision."""
 
-    active: bool  # was the caller-supplied gate (OPEN + not paused) open this frame
+    active: bool  # was the caller-supplied gate (posture match + not paused) open this frame
     target_percent: Optional[float]  # computed target volume, 0-100, clamped
     executed: bool  # the adapter was actually called this frame
     mode: str  # "disabled" / "dry-run" / "real-volume"
@@ -136,7 +154,7 @@ class VolumeResult:
 
 
 class VolumeController:
-    """Maps the existing smoothed thumb-index ratio to Windows master volume."""
+    """Maps a caller-supplied smoothed ratio to Windows master volume."""
 
     def __init__(
         self,
@@ -177,14 +195,17 @@ class VolumeController:
         return rel * 100.0
 
     def process(self, ratio: Optional[float], active: bool) -> VolumeResult:
-        """Feed one frame's smoothed thumb-index ratio and gate; returns the decision.
+        """Feed one frame's smoothed ratio and gate; returns the decision.
 
-        ratio: LiveSignalProcessor.smoothed_ratio for this frame (the exact
-            existing pinch measurement). May be None if no hand is tracked.
-        active: True only when the caller's confirmed_gesture == "OPEN" AND
-            the (future) master interaction state is not PAUSED. Passing
-            active=False is how Pause blocks volume execution -- there is
-            no separate pause mechanism in this controller.
+        ratio: the caller's smoothed ratio for this frame -- currently
+            LiveSignalProcessor.smoothed_ring_pinky_ratio (the ring-pinky
+            measurement). May be None if no hand is tracked. This
+            controller has no opinion about which physical signal it is.
+        active: True only when the caller's posture gate matches (currently
+            the ring+pinky posture in run_probe.py) AND the master
+            interaction state is not PAUSED. Passing active=False is how
+            Pause blocks volume execution -- there is no separate pause
+            mechanism in this controller.
         """
         if not active or ratio is None:
             return VolumeResult(
@@ -251,7 +272,7 @@ if __name__ == "__main__":
         (1.00, True),  # high end
         (1.20, True),  # above range -- clamped to 100
         (0.50, True),  # below range -- clamped to 0
-        (0.90, False),  # paused/not-OPEN -- must not execute
+        (0.90, False),  # paused/wrong posture -- must not execute
     ]
 
     print("VolumeController test")
