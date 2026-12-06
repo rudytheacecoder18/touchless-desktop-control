@@ -21,6 +21,7 @@ from src.controls.click_controller import ClickController, ClickConfig
 from src.controls.scroll_controller import ScrollController, ScrollConfig
 from src.controls.cursor_controller import CursorController
 from src.controls.volume_controller import VolumeController, VolumeConfig
+from src.interaction import InteractionManager
 from src.gestures.gesture_engine import (
     LiveSignalProcessor,
     CONFIRMATION_FRAMES,
@@ -141,11 +142,9 @@ def run() -> int:
         )
     )
 
-    # Master interaction state: ACTIVE / PAUSED, toggled by a confirmed FIST
-    # edge (see the FIST edge-detection block inside the main loop below).
-    # This is plain orchestration-layer state -- no event bus, no framework.
-    interaction_state = "ACTIVE"
-    fist_confirmed_prev = False
+    # Master interaction state is isolated from gesture classification and
+    # desktop controllers. Controller-specific safety actions remain here.
+    interaction_manager = InteractionManager()
 
     previous_index_tip: LandmarkPoint | None = None
     frame_count = 0
@@ -250,24 +249,17 @@ def run() -> int:
             )
 
             # --- Master interaction state: PAUSE/RESUME via confirmed FIST ---
-            # Edge-triggered on confirmed_gesture becoming "FIST" so a held
-            # FIST toggles exactly once; a non-FIST confirmed gesture (or
-            # hand loss) re-arms the edge so the next confirmed FIST toggles
-            # again.
-            fist_confirmed_now = confirmed == "FIST"
-            if fist_confirmed_now and not fist_confirmed_prev:
-                interaction_state = (
-                    "PAUSED" if interaction_state == "ACTIVE" else "ACTIVE"
-                )
-                if interaction_state == "PAUSED":
-                    # Deterministically invalidate any pending click arming
-                    # by reusing ClickController's own existing NO-HAND
-                    # disarm path -- no new disarm API added.
-                    click_controller.process_gesture("NO HAND")
-                print(f"[STATE] interaction={interaction_state}")
-            fist_confirmed_prev = fist_confirmed_now
+            interaction_update = interaction_manager.update(confirmed)
 
-            actions_allowed = interaction_state == "ACTIVE"
+            if interaction_update.entered_paused:
+                # Reuse ClickController's existing NO-HAND path to invalidate
+                # any pending click arming. The manager stays controller-free.
+                click_controller.process_gesture("NO HAND")
+
+            if interaction_update.entered_paused or interaction_update.entered_active:
+                print(f"[STATE] interaction={interaction_update.state}")
+
+            actions_allowed = interaction_update.actions_allowed
 
             if primary_landmarks is not None:
                 # Cursor is only active in the index-only posture -- this

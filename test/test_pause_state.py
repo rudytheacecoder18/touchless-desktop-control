@@ -2,11 +2,10 @@
 run_probe.py's run() loop.
 
 run() itself needs a real webcam/MediaPipe session and can't be unit
-tested directly. These tests exercise the exact same building blocks
-run() uses -- LiveSignalProcessor, ClickController, ScrollController,
-VolumeController -- and reproduce run()'s own FIST-edge toggle logic
-verbatim (mirrored below, not imported, since it lives inline in run()'s
-loop body) so the tested behavior matches what actually executes.
+tested directly. This harness exercises the same building blocks as run()
+and delegates FIST-edge pause/resume decisions to the production
+InteractionManager. Controller-specific side effects remain in the harness,
+matching the responsibilities retained by run_probe.py.
 
 Scope (per implementation instructions):
 - starts ACTIVE
@@ -30,6 +29,7 @@ PROJ_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJ_ROOT))
 
 from run_probe import LiveSignalProcessor, CONFIRMATION_FRAMES, MIN_HAND_SIZE_PX
+from src.interaction import InteractionManager
 
 REPO_ROOT = PROJ_ROOT.parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -128,8 +128,7 @@ class PauseHarness:
         self.scroll = ScrollController(ScrollConfig(confirmation_frames=1, frame_interval=1))
         self.volume = VolumeController(VolumeConfig(enabled=True, dry_run=True))
 
-        self.interaction_state = "ACTIVE"
-        self.fist_confirmed_prev = False
+        self.interaction = InteractionManager()
 
         self.last_click_result = None
         self.last_scroll_result = None
@@ -141,16 +140,11 @@ class PauseHarness:
         )
         ring_pinky_ratio = self.processor.smoothed_ring_pinky_ratio
 
-        fist_confirmed_now = confirmed == "FIST"
-        if fist_confirmed_now and not self.fist_confirmed_prev:
-            self.interaction_state = (
-                "PAUSED" if self.interaction_state == "ACTIVE" else "ACTIVE"
-            )
-            if self.interaction_state == "PAUSED":
-                self.click.process_gesture("NO HAND")
-        self.fist_confirmed_prev = fist_confirmed_now
+        interaction_update = self.interaction.update(confirmed)
+        if interaction_update.entered_paused:
+            self.click.process_gesture("NO HAND")
 
-        actions_allowed = self.interaction_state == "ACTIVE"
+        actions_allowed = interaction_update.actions_allowed
 
         if actions_allowed:
             self.last_scroll_result = self.scroll.process(
@@ -193,7 +187,7 @@ class PauseHarness:
 
 def test_starts_active():
     h = PauseHarness()
-    assert h.interaction_state == "ACTIVE"
+    assert h.interaction.state == "ACTIVE"
 
 
 def test_fist_toggles_active_to_paused():
@@ -202,7 +196,7 @@ def test_fist_toggles_active_to_paused():
 
     confirmed = h.feed(m, CONFIRMATION_FRAMES)
     assert confirmed == "FIST"
-    assert h.interaction_state == "PAUSED"
+    assert h.interaction.state == "PAUSED"
 
 
 def test_held_fist_toggles_only_once():
@@ -210,12 +204,12 @@ def test_held_fist_toggles_only_once():
     m = _measurements(FIST_HAND)
 
     h.feed(m, CONFIRMATION_FRAMES)
-    assert h.interaction_state == "PAUSED"
+    assert h.interaction.state == "PAUSED"
 
     # Continue holding the same confirmed FIST for many more frames.
     for _ in range(20):
         h.frame(m)
-    assert h.interaction_state == "PAUSED", "holding FIST must not toggle again"
+    assert h.interaction.state == "PAUSED", "holding FIST must not toggle again"
 
 
 def test_fist_release_rearms_and_next_fist_toggles_back_to_active():
@@ -224,18 +218,18 @@ def test_fist_release_rearms_and_next_fist_toggles_back_to_active():
     open_m = _measurements(OPEN_HAND)
 
     h.feed(fist_m, CONFIRMATION_FRAMES)
-    assert h.interaction_state == "PAUSED"
+    assert h.interaction.state == "PAUSED"
 
     # Release: confirmed becomes OPEN (non-FIST) -- this must re-arm the
     # edge without itself toggling anything (still PAUSED).
     confirmed = h.feed(open_m, CONFIRMATION_FRAMES)
     assert confirmed == "OPEN"
-    assert h.interaction_state == "PAUSED", "releasing FIST must not itself toggle"
+    assert h.interaction.state == "PAUSED", "releasing FIST must not itself toggle"
 
     # A fresh confirmed FIST now toggles PAUSED -> ACTIVE.
     confirmed = h.feed(fist_m, CONFIRMATION_FRAMES)
     assert confirmed == "FIST"
-    assert h.interaction_state == "ACTIVE"
+    assert h.interaction.state == "ACTIVE"
 
 
 def test_fist_detection_continues_while_paused():
@@ -245,7 +239,7 @@ def test_fist_detection_continues_while_paused():
     m = _measurements(FIST_HAND)
 
     h.feed(m, CONFIRMATION_FRAMES)
-    assert h.interaction_state == "PAUSED"
+    assert h.interaction.state == "PAUSED"
 
     # Even while paused, the classifier keeps reporting confirmed FIST for
     # as long as the pose is held (this is what test_held_fist_toggles_only_once
@@ -258,7 +252,7 @@ def test_paused_blocks_scroll():
     h = PauseHarness()
     fist_m = _measurements(FIST_HAND)
     h.feed(fist_m, CONFIRMATION_FRAMES)
-    assert h.interaction_state == "PAUSED"
+    assert h.interaction.state == "PAUSED"
 
     # Feed a strong, sustained UP-scroll orientation while paused.
     for _ in range(5):
@@ -274,7 +268,7 @@ def test_paused_blocks_volume():
     volume_m = _measurements(VOLUME_HAND)
 
     h.feed(fist_m, CONFIRMATION_FRAMES)
-    assert h.interaction_state == "PAUSED"
+    assert h.interaction.state == "PAUSED"
 
     # Feed a genuine ring+pinky (volume) posture while still paused -- this
     # isolates Pause itself as the blocker, not merely a posture mismatch.
@@ -287,7 +281,7 @@ def test_paused_blocks_click_result_is_not_even_processed():
     h = PauseHarness()
     fist_m = _measurements(FIST_HAND)
     h.feed(fist_m, CONFIRMATION_FRAMES)
-    assert h.interaction_state == "PAUSED"
+    assert h.interaction.state == "PAUSED"
     # Mirrors run_probe.py exactly: click_controller.process_gesture is not
     # called at all while paused.
     assert h.last_click_result is None
@@ -302,7 +296,7 @@ def test_armed_click_is_invalidated_entering_paused():
     assert h.click.armed is True, "sanity check: OPEN should arm"
 
     h.feed(fist_m, CONFIRMATION_FRAMES)
-    assert h.interaction_state == "PAUSED"
+    assert h.interaction.state == "PAUSED"
     assert h.click.armed is False, "entering PAUSED must deterministically disarm"
 
 
@@ -318,7 +312,7 @@ def test_open_fist_pinch_cannot_click():
 
     # FIST toggles to PAUSED and disarms.
     h.feed(fist_m, CONFIRMATION_FRAMES)
-    assert h.interaction_state == "PAUSED"
+    assert h.interaction.state == "PAUSED"
     assert h.click.armed is False
 
     # While still paused, the hand relaxes into a pinch shape. Classifier
@@ -331,7 +325,7 @@ def test_open_fist_pinch_cannot_click():
     # Resume: a fresh FIST toggles back to ACTIVE.
     confirmed = h.feed(fist_m, CONFIRMATION_FRAMES)
     assert confirmed == "FIST"
-    assert h.interaction_state == "ACTIVE"
+    assert h.interaction.state == "ACTIVE"
 
     # Immediately after resume, the hand is still in the pinch shape.
     # Because armed was disarmed on pause-entry and never re-armed by a
